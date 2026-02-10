@@ -3,10 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>每日熱量追蹤器 (進階版)</title>
-    <!-- 引入 Bootstrap 5 -->
+    <title>每日熱量追蹤器 (修復版)</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- 引入 Chart.js -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         body { background-color: #f0f2f5; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
@@ -19,10 +17,9 @@
 <body>
 
 <div class="container py-5">
-    <h1 class="text-center mb-4">🥑 智慧熱量追蹤器</h1>
+    <h1 class="text-center mb-4">🥑 智慧熱量追蹤器 (修復版)</h1>
 
     <div class="row">
-        <!-- 左側：輸入與列表 -->
         <div class="col-lg-5">
             <div class="card p-4">
                 <div class="d-flex justify-content-between align-items-center mb-3">
@@ -30,26 +27,19 @@
                     <input type="date" id="datePicker" class="form-control w-auto">
                 </div>
 
-                <!-- 輸入區 -->
                 <div class="input-group mb-2">
-                    <input type="text" id="foodInput" class="form-control" placeholder="輸入食物 (如: 1 cup rice, 2 eggs)">
+                    <input type="text" id="foodInput" class="form-control" placeholder="建議輸入英文 (如: 1 cup rice)">
                     <button class="btn btn-success" onclick="addFood()">
                         <span class="spinner-border spinner-border-sm loading" id="loadingSpinner"></span>
                         新增
                     </button>
                 </div>
-                <small class="text-muted mb-3 d-block" style="font-size: 0.85rem;">
-                    * 系統已內建 API Key，請直接輸入英文食物名稱以獲得最佳結果。
-                </small>
+                <div id="statusMsg" class="small text-muted mb-3"></div>
 
-                <!-- 列表區 -->
                 <div style="max-height: 400px; overflow-y: auto;">
-                    <ul class="list-group mb-3" id="foodList">
-                        <!-- JS 動態生成 -->
-                    </ul>
+                    <ul class="list-group mb-3" id="foodList"></ul>
                 </div>
 
-                <!-- 總結 -->
                 <div class="text-center mt-2 pt-3 border-top">
                     <h6 class="text-muted">當日總攝取</h6>
                     <div class="total-cal"><span id="totalCalories">0</span> <small style="font-size: 1rem; color: #6c757d;">kcal</small></div>
@@ -57,7 +47,6 @@
             </div>
         </div>
 
-        <!-- 右側：趨勢圖 -->
         <div class="col-lg-7">
             <div class="card p-4">
                 <div class="d-flex justify-content-between align-items-center mb-4">
@@ -77,21 +66,28 @@
 </div>
 
 <script>
-    // --- 設定與變數 ---
-    // 內建 API Key
-    const API_KEY = 'qSAz9g33aTcvRfTOqau0iAbqf3ly3U3lPCHgr9kL';
+    // --- 設定 ---
+    const API_KEY = 'qSAz9g33aTcvRfTOqau0iAbqf3ly3U3lPCHgr9kL'; 
     
+    // --- 內建離線資料庫 (當 API 失敗時使用) ---
+    const OFFLINE_DB = {
+        "rice": 130, "apple": 52, "banana": 89, "egg": 155, "chicken": 239,
+        "beef": 250, "pork": 242, "milk": 42, "coffee": 2, "bread": 265,
+        "noodle": 138, "burger": 295, "pizza": 266, "salad": 15, "coke": 38,
+        "fish": 206, "tofu": 76, "tea": 1, "orange": 47, "grape": 67
+    };
+
     const datePicker = document.getElementById('datePicker');
     const foodInput = document.getElementById('foodInput');
     const foodList = document.getElementById('foodList');
     const totalCaloriesDisplay = document.getElementById('totalCalories');
     const loadingSpinner = document.getElementById('loadingSpinner');
+    const statusMsg = document.getElementById('statusMsg');
     
     let myChart = null;
-    let currentChartMode = 'week'; // 預設顯示週視圖
+    let currentChartMode = 'week';
 
-    // --- 初始化 ---
-    // 設定日期選擇器為今天 (處理時區問題，確保顯示本地日期)
+    // 初始化日期
     const today = new Date();
     const localDate = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
     datePicker.value = localDate;
@@ -99,21 +95,14 @@
     window.onload = function() {
         renderList();
         updateChart();
+        statusMsg.innerText = "系統準備就緒，請輸入食物名稱。";
     };
 
-    // --- 事件監聽 ---
-    datePicker.addEventListener('change', () => {
-        renderList();
-        // 切換日期時，通常不需要重繪大趨勢圖，除非你想強調選中日期，這裡暫時保持不變
-    });
-
-    foodInput.addEventListener('keypress', function (e) {
-        if (e.key === 'Enter') addFood();
-    });
+    datePicker.addEventListener('change', renderList);
+    foodInput.addEventListener('keypress', function (e) { if (e.key === 'Enter') addFood(); });
 
     // --- 核心功能 ---
 
-    // 1. 新增食物
     async function addFood() {
         const foodName = foodInput.value.trim();
         const date = datePicker.value;
@@ -122,31 +111,40 @@
 
         loadingSpinner.style.display = 'inline-block';
         foodInput.disabled = true;
+        statusMsg.innerText = "🔍 正在查詢熱量...";
+        statusMsg.className = "small text-primary mb-3";
         
         try {
-            const nutrition = await fetchNutritionData(foodName);
+            // 1. 嘗試透過 API 查詢
+            let nutrition = await fetchNutritionData(foodName);
             
+            // 2. 如果 API 失敗 (回傳 null)，嘗試離線資料庫
+            if (!nutrition) {
+                console.log("API 查詢無結果，切換至離線搜尋...");
+                nutrition = searchOfflineDB(foodName);
+                if (nutrition) {
+                    statusMsg.innerText = "⚠️ 網路查詢失敗，已使用內建資料庫數據。";
+                    statusMsg.className = "small text-warning mb-3";
+                }
+            } else {
+                statusMsg.innerText = "✅ 網路查詢成功！";
+                statusMsg.className = "small text-success mb-3";
+            }
+
+            // 3. 處理結果
             if (nutrition) {
-                let data = JSON.parse(localStorage.getItem('calorieData')) || {};
-                if (!data[date]) data[date] = [];
-
-                data[date].push({
-                    id: Date.now(),
-                    name: nutrition.name,
-                    calories: nutrition.calories
-                });
-
-                localStorage.setItem('calorieData', JSON.stringify(data));
-
+                saveData(date, nutrition);
                 foodInput.value = '';
                 renderList();
-                updateChart(); // 更新圖表以反映新數據
+                updateChart();
             } else {
-                alert("找不到該食物資料，請檢查拼字或嘗試輸入英文 (例如: Banana)");
+                statusMsg.innerText = "❌ 找不到資料。請嘗試輸入英文 (如: Banana, Rice)";
+                statusMsg.className = "small text-danger mb-3";
+                alert("找不到該食物資料。\n\n建議：\n1. 請嘗試輸入英文 (例如: 1 cup rice)\n2. 檢查網路連線");
             }
         } catch (error) {
             console.error(error);
-            alert("連線錯誤或 API 額度已滿");
+            statusMsg.innerText = "❌ 發生錯誤";
         } finally {
             loadingSpinner.style.display = 'none';
             foodInput.disabled = false;
@@ -154,7 +152,7 @@
         }
     }
 
-    // 2. 獲取營養資訊 (使用內建 Key)
+    // API 查詢函式
     async function fetchNutritionData(query) {
         try {
             const response = await fetch('https://api.calorieninjas.com/v1/nutrition?query=' + query, {
@@ -162,7 +160,12 @@
                 headers: { 'X-Api-Key': API_KEY }
             });
             
-            if (!response.ok) throw new Error('API Request Failed');
+            if (response.status === 400 || response.status === 403) {
+                console.warn("API Key 可能無效或額度已滿");
+                return null; // 讓它去跑離線資料庫
+            }
+
+            if (!response.ok) throw new Error('Network response was not ok');
 
             const data = await response.json();
             if (data.items && data.items.length > 0) {
@@ -180,7 +183,29 @@
         return null;
     }
 
-    // 3. 渲染列表
+    // 離線資料庫搜尋 (模糊比對)
+    function searchOfflineDB(query) {
+        const lowerQuery = query.toLowerCase();
+        // 簡單關鍵字比對
+        for (let key in OFFLINE_DB) {
+            if (lowerQuery.includes(key)) {
+                return { name: query + " (離線)", calories: OFFLINE_DB[key] };
+            }
+        }
+        return null;
+    }
+
+    function saveData(date, nutrition) {
+        let data = JSON.parse(localStorage.getItem('calorieData')) || {};
+        if (!data[date]) data[date] = [];
+        data[date].push({
+            id: Date.now(),
+            name: nutrition.name,
+            calories: nutrition.calories
+        });
+        localStorage.setItem('calorieData', JSON.stringify(data));
+    }
+
     function renderList() {
         const date = datePicker.value;
         const data = JSON.parse(localStorage.getItem('calorieData')) || {};
@@ -189,99 +214,72 @@
         foodList.innerHTML = '';
         let total = 0;
 
-        // 倒序顯示，最新的在上面
         items.slice().reverse().forEach((item) => {
             total += item.calories;
             const li = document.createElement('li');
             li.className = 'list-group-item d-flex justify-content-between align-items-center';
             li.innerHTML = `
-                <div>
-                    <div class="fw-bold text-capitalize">${item.name}</div>
-                </div>
+                <div><div class="fw-bold text-capitalize">${item.name}</div></div>
                 <div class="d-flex align-items-center">
-                    <span class="badge bg-success rounded-pill me-3" style="font-size: 0.9rem;">${item.calories} kcal</span>
-                    <button class="btn btn-sm btn-outline-danger border-0" onclick="deleteItem('${date}', ${item.id})" title="刪除">✕</button>
+                    <span class="badge bg-success rounded-pill me-3">${item.calories} kcal</span>
+                    <button class="btn btn-sm btn-outline-danger border-0" onclick="deleteItem('${date}', ${item.id})">✕</button>
                 </div>
             `;
             foodList.appendChild(li);
         });
-
         totalCaloriesDisplay.innerText = total;
     }
 
-    // 4. 刪除項目
     function deleteItem(date, id) {
-        if(!confirm("確定要刪除這筆紀錄嗎？")) return;
-        
+        if(!confirm("確定刪除？")) return;
         let data = JSON.parse(localStorage.getItem('calorieData')) || {};
         if (data[date]) {
             data[date] = data[date].filter(item => item.id !== id);
-            // 如果當天沒資料了，可以選擇刪除該 key，或者留著空陣列
             if (data[date].length === 0) delete data[date];
-            
             localStorage.setItem('calorieData', JSON.stringify(data));
             renderList();
             updateChart();
         }
     }
 
-    // 5. 圖表模式切換
     function setChartMode(mode) {
         currentChartMode = mode;
-        
-        // 更新按鈕樣式
         document.querySelectorAll('.chart-controls .btn').forEach(btn => {
             btn.classList.remove('active');
-            if (btn.textContent.trim() === (mode === 'week' ? '週' : mode === 'month' ? '月' : '年')) {
-                btn.classList.add('active');
-            }
+            if (btn.textContent.trim() === (mode === 'week' ? '週' : mode === 'month' ? '月' : '年')) btn.classList.add('active');
         });
-
         updateChart();
     }
 
-    // 6. 繪製圖表 (支援 週/月/年)
     function updateChart() {
         const data = JSON.parse(localStorage.getItem('calorieData')) || {};
         const labels = [];
         const dataPoints = [];
         const ctx = document.getElementById('trendChart').getContext('2d');
 
-        // 輔助函式：取得某日期的總熱量
         const getCaloriesForDate = (dateStr) => {
             const items = data[dateStr] || [];
             return items.reduce((sum, item) => sum + item.calories, 0);
         };
 
         if (currentChartMode === 'week' || currentChartMode === 'month') {
-            // --- 日模式 (過去 7 天 或 30 天) ---
             const days = currentChartMode === 'week' ? 7 : 30;
-            
             for (let i = days - 1; i >= 0; i--) {
                 const d = new Date();
                 d.setDate(d.getDate() - i);
-                // 格式化為 YYYY-MM-DD
                 const dateStr = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-                
-                // Label 顯示 MM/DD
                 labels.push(`${d.getMonth() + 1}/${d.getDate()}`);
                 dataPoints.push(getCaloriesForDate(dateStr));
             }
-
         } else if (currentChartMode === 'year') {
-            // --- 月模式 (過去 12 個月) ---
             for (let i = 11; i >= 0; i--) {
                 const d = new Date();
                 d.setMonth(d.getMonth() - i);
                 const year = d.getFullYear();
                 const month = d.getMonth() + 1;
                 const monthStr = String(month).padStart(2, '0');
-                
-                labels.push(`${year}/${monthStr}`); // Label 顯示 YYYY/MM
-
-                // 計算該月總熱量
+                labels.push(`${year}/${monthStr}`);
                 let monthlyTotal = 0;
-                // 簡單遍歷該月所有可能的日期 (1-31)
                 for (let day = 1; day <= 31; day++) {
                     const dateKey = `${year}-${monthStr}-${String(day).padStart(2, '0')}`;
                     monthlyTotal += getCaloriesForDate(dateKey);
@@ -290,10 +288,7 @@
             }
         }
 
-        // 銷毀舊圖表
         if (myChart) myChart.destroy();
-
-        // 建立新圖表
         myChart = new Chart(ctx, {
             type: 'line',
             data: {
@@ -301,38 +296,18 @@
                 datasets: [{
                     label: '攝取熱量 (kcal)',
                     data: dataPoints,
-                    borderColor: '#198754', // Bootstrap Success Color
+                    borderColor: '#198754',
                     backgroundColor: 'rgba(25, 135, 84, 0.1)',
                     borderWidth: 2,
-                    pointBackgroundColor: '#198754',
                     fill: true,
-                    tension: 0.3 // 線條平滑度
+                    tension: 0.3
                 }]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
-                plugins: {
-                    legend: { display: false },
-                    tooltip: {
-                        mode: 'index',
-                        intersect: false,
-                        callbacks: {
-                            label: function(context) {
-                                return ` 熱量: ${context.parsed.y} kcal`;
-                            }
-                        }
-                    }
-                },
-                scales: {
-                    y: {
-                        beginAtZero: true,
-                        grid: { borderDash: [2, 4] }
-                    },
-                    x: {
-                        grid: { display: false }
-                    }
-                }
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true } }
             }
         });
     }
